@@ -1,0 +1,232 @@
+"""In-memory case store plus the append-only audit log service.
+
+The audit log is the heart of the portal: every significant action writes an
+entry, and entries can never be updated or deleted — there is deliberately
+no code path that mutates or removes an existing entry. Reads return deep
+copies so callers cannot alter stored history either.
+"""
+
+from __future__ import annotations
+
+import copy
+import threading
+from typing import Optional
+
+from .documents import CaseDocument, documents_for_case
+from .models import (AuditAction, AuditEntry, Case, CaseCreate, CaseStatus,
+                     CopilotAnswer, CaseSummary, EvidenceNote, NoteCreate,
+                     RiskLevel, utcnow)
+from .seed import seed_cases
+
+ALLOWED_TRANSITIONS: dict[CaseStatus, set[CaseStatus]] = {
+    CaseStatus.OPEN: {CaseStatus.IN_REVIEW, CaseStatus.ESCALATED, CaseStatus.CLOSED},
+    CaseStatus.IN_REVIEW: {CaseStatus.ESCALATED, CaseStatus.CLOSED},
+    CaseStatus.ESCALATED: {CaseStatus.IN_REVIEW, CaseStatus.CLOSED},
+    CaseStatus.CLOSED: set(),  # closed is terminal
+}
+
+
+class CaseNotFound(Exception):
+    pass
+
+
+class InvalidTransition(Exception):
+    pass
+
+
+class AuditLog:
+    """Append-only audit trail. Append and read are the only operations."""
+
+    def __init__(self) -> None:
+        self._entries: list[AuditEntry] = []
+        self._lock = threading.Lock()
+
+    def append(
+        self,
+        actor: str,
+        action: AuditAction,
+        case_id: Optional[str],
+        details: Optional[dict] = None,
+    ) -> AuditEntry:
+        with self._lock:
+            entry = AuditEntry(
+                id=len(self._entries) + 1,
+                timestamp=utcnow(),
+                actor=actor,
+                action=action,
+                case_id=case_id,
+                details=details or {},
+            )
+            self._entries.append(entry)
+            return copy.deepcopy(entry)
+
+    def all(self) -> list[AuditEntry]:
+        return copy.deepcopy(self._entries)
+
+    def for_case(self, case_id: str) -> list[AuditEntry]:
+        return [copy.deepcopy(e) for e in self._entries if e.case_id == case_id]
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+
+class CaseStore:
+    def __init__(self, seed: bool = True) -> None:
+        self._cases: dict[str, Case] = {}
+        self.audit = AuditLog()
+        self._next_case_num = 1001
+        self._next_note_num = 6001
+        if seed:
+            for case in seed_cases():
+                self._cases[case.id] = case
+                self.audit.append(
+                    actor="system",
+                    action=AuditAction.CASE_CREATED,
+                    case_id=case.id,
+                    details={"source": "seed", "title": case.title},
+                )
+            self._next_case_num = 1001 + len(self._cases)
+
+    # -- reads ---------------------------------------------------------
+    def list_cases(
+        self,
+        status: Optional[CaseStatus] = None,
+        risk_level: Optional[RiskLevel] = None,
+    ) -> list[Case]:
+        cases = list(self._cases.values())
+        if status is not None:
+            cases = [c for c in cases if c.status == status]
+        if risk_level is not None:
+            cases = [c for c in cases if c.risk_level == risk_level]
+        return copy.deepcopy(cases)
+
+    def get_case(self, case_id: str) -> Optional[Case]:
+        case = self._cases.get(case_id)
+        return copy.deepcopy(case) if case else None
+
+    def view_case(self, case_id: str, actor: str) -> Optional[Case]:
+        """Fetch a case and record the view in the audit trail."""
+        case = self._cases.get(case_id)
+        if case is None:
+            return None
+        self.audit.append(actor=actor, action=AuditAction.CASE_VIEWED, case_id=case_id)
+        return copy.deepcopy(case)
+
+    # -- writes (each one audit-logged) --------------------------------
+    def create_case(self, payload: CaseCreate, actor: str) -> Case:
+        case_id = f"CASE-{self._next_case_num}"
+        self._next_case_num += 1
+        now = utcnow()
+        case = Case(
+            id=case_id,
+            title=payload.title,
+            subject=payload.subject,
+            subject_account=payload.subject_account,
+            alert_type=payload.alert_type,
+            status=CaseStatus.OPEN,
+            risk_level=payload.risk_level,
+            description=payload.description,
+            assigned_to=payload.assigned_to,
+            transactions=payload.transactions,
+            evidence_notes=[],
+            created_at=now,
+            updated_at=now,
+        )
+        self._cases[case_id] = case
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.CASE_CREATED,
+            case_id=case_id,
+            details={"title": case.title, "alert_type": case.alert_type.value,
+                     "risk_level": case.risk_level.value},
+        )
+        return copy.deepcopy(case)
+
+    def change_status(self, case_id: str, new_status: CaseStatus, actor: str) -> Case:
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        if new_status not in ALLOWED_TRANSITIONS[case.status]:
+            raise InvalidTransition(
+                f"Cannot move case {case_id} from {case.status.value} to {new_status.value}"
+            )
+        old_status = case.status
+        case.status = new_status
+        case.updated_at = utcnow()
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.CASE_STATUS_CHANGED,
+            case_id=case_id,
+            details={"from": old_status.value, "to": new_status.value},
+        )
+        return copy.deepcopy(case)
+
+    def add_note(self, case_id: str, payload: NoteCreate, actor: str) -> Case:
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        note = EvidenceNote(
+            id=f"NOTE-{self._next_note_num}",
+            author=payload.author,
+            text=payload.text,
+            created_at=utcnow(),
+        )
+        self._next_note_num += 1
+        case.evidence_notes.append(note)
+        case.updated_at = utcnow()
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.CASE_NOTE_ADDED,
+            case_id=case_id,
+            details={"note_id": note.id, "author": payload.author},
+        )
+        return copy.deepcopy(case)
+
+    # -- copilot (Feature 2; every use is audit-logged) -------------------
+    def case_documents(self, case_id: str) -> Optional[list[CaseDocument]]:
+        """Canned demo-mode documents for a case, or None if it has none."""
+        if case_id not in self._cases:
+            return None
+        return documents_for_case(case_id)
+
+    def copilot_summary(self, case_id: str, actor: str) -> Optional[CaseSummary]:
+        """Build the copilot summary and record the generation in the audit trail."""
+        from .copilot import build_summary
+
+        case = self._cases.get(case_id)
+        if case is None:
+            return None
+        summary = build_summary(case)
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.COPILOT_SUMMARY_GENERATED,
+            case_id=case_id,
+            details={
+                "mode": summary.mode,
+                "red_flag_count": len(summary.red_flags),
+                "top_flag": summary.red_flags[0].id if summary.red_flags else None,
+            },
+        )
+        return summary
+
+    def copilot_ask(
+        self, case_id: str, question: str, actor: str
+    ) -> Optional[CopilotAnswer]:
+        """Answer a copilot question (RAG over the case documents) and audit it."""
+        from .copilot import answer_question
+
+        case = self._cases.get(case_id)
+        if case is None:
+            return None
+        answer = answer_question(case, question)
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.COPILOT_QUESTION_ASKED,
+            case_id=case_id,
+            details={
+                "mode": answer.mode,
+                "question": question,
+                "citation_count": len(answer.citations),
+            },
+        )
+        return answer
