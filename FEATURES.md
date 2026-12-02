@@ -3,7 +3,7 @@
 | # | Feature | Status |
 |---|---|---|
 | F1 | Scaffold + cases API + append-only audit log | ✅ Done — 2026-11-26 |
-| F2 | Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations | Planned |
+| F2 | Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations | ✅ Done — 2026-12-02 |
 | F3 | Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged | Planned |
 | F4 | Document ingestion — upload/parse case documents, chunk + index for the copilot | Planned |
 | F5 | Case workflow — assignments, SLA/escalation flags, search | Planned |
@@ -25,3 +25,22 @@
 - Demo mode: runs fully offline on seed data, no API key
 - 22 pytest tests covering CRUD, filters, status transitions, and the
   audit log's append-only guarantees — all passing
+
+## F2 — what shipped (2026-12-02)
+
+- Investigator Copilot v1, demo mode (rule-based + extractive, no LLM call):
+  structured case summary (overview, key facts, timeline), a deterministic
+  red-flag checklist (structuring clusters, new-beneficiary wires, unconfirmed
+  sanctions matches, credential-stuffing patterns, same-day pass-through,
+  unassigned / note-less cases), and RAG question answering over canned case
+  documents with citations on every claim
+- Canned case documents (7 fictional documents across the 6 seed cases) with
+  paragraph chunking and a token-overlap retriever; questions with no document
+  match fall back to the case record (transactions / notes), and say so when
+  neither has an answer
+- Copilot endpoints: `GET /cases/{id}/copilot/summary`,
+  `POST /cases/{id}/copilot/ask`, `GET /cases/{id}/documents`
+- Every copilot use is audit-logged (`COPILOT_SUMMARY_GENERATED`,
+  `COPILOT_QUESTION_ASKED`); the append-only guarantee is unchanged
+- 20 new pytest tests (42 total) covering summaries, flags, retrieval,
+  citations, fallbacks, and copilot audit entries — all passing

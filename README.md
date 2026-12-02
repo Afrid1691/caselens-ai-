@@ -2,8 +2,8 @@
 
 A personal portfolio project: a compliance-investigation case management
 portal where **every action is written to an append-only audit log**, with an
-AI Investigator Copilot (arriving in Feature 2) that will summarize cases,
-flag red flags, and draft disposition narratives — every AI suggestion
+AI Investigator Copilot that summarizes cases, flags red flags, and answers
+questions from the case documents with citations — every AI suggestion
 audit-logged alongside the human actions.
 
 > **Synthetic data only.** Every person, account, transaction, and institution
@@ -12,7 +12,21 @@ audit-logged alongside the human actions.
 
 ## Status
 
-Feature 1 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+Feature 2 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+
+**Feature 2 — Investigator Copilot v1** (demo mode: rule-based + extractive,
+no LLM call, no API key)
+- Structured case summary: overview, key facts, transaction timeline
+- Deterministic red-flag checklist with a citation behind every flag
+  (sub-threshold cash clustering, new-beneficiary wires, unconfirmed sanctions
+  matches, credential-stuffing patterns, same-day pass-through, unassigned
+  cases, missing notes)
+- RAG question answering over canned case documents: the copilot retrieves the
+  most relevant passages and answers with citations (`DOC-xxxx-#n`); when the
+  documents don't cover a question it falls back to the case record, and says
+  so when neither has an answer
+- Every copilot use is written to the audit trail
+  (`COPILOT_SUMMARY_GENERATED`, `COPILOT_QUESTION_ASKED`)
 
 **Feature 1 — Case API + append-only audit log**
 - Case model: id, title, subject, alert type, status, risk level,
@@ -46,7 +60,7 @@ Run the tests:
 .venv/bin/python -m pytest
 ```
 
-## API (Feature 1)
+## API
 
 | Method | Path | Description |
 |---|---|---|
@@ -58,6 +72,9 @@ Run the tests:
 | POST | `/cases/{id}/notes` | Add an evidence note |
 | GET | `/cases/{id}/audit` | The case's audit trail |
 | GET | `/audit` | The global audit trail |
+| GET | `/cases/{id}/documents` | Canned case documents (demo mode) |
+| GET | `/cases/{id}/copilot/summary` | Copilot summary + red-flag checklist, with citations |
+| POST | `/cases/{id}/copilot/ask` | Ask the copilot a question — `{"question": "..."}` — answered from the case documents with citations |
 
 The actor recorded in the audit trail comes from the `X-Actor` header
 (default `investigator.demo`).
@@ -73,6 +90,9 @@ curl -s http://127.0.0.1:8000/cases?status=OPEN
 curl -s -X PATCH http://127.0.0.1:8000/cases/CASE-1001/status \
   -H 'Content-Type: application/json' -d '{"status": "IN_REVIEW"}'
 curl -s http://127.0.0.1:8000/cases/CASE-1001/audit
+curl -s http://127.0.0.1:8000/cases/CASE-1001/copilot/summary
+curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/copilot/ask \
+  -H 'Content-Type: application/json' -d '{"question": "Why were the cash deposits flagged?"}'
 ```
 
 ## Roadmap
@@ -80,7 +100,7 @@ curl -s http://127.0.0.1:8000/cases/CASE-1001/audit
 One feature per week — full detail in [FEATURES.md](FEATURES.md):
 
 1. **F1** Scaffold + cases API + append-only audit log *(done)*
-2. **F2** Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations
+2. **F2** Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations *(done)*
 3. **F3** Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged
 4. **F4** Document ingestion — upload/parse case documents, chunk + index for the copilot
 5. **F5** Case workflow — assignments, SLA/escalation flags, search
@@ -90,5 +110,7 @@ One feature per week — full detail in [FEATURES.md](FEATURES.md):
 
 ## Stack
 
-Python, FastAPI, Pydantic, pytest. LangGraph/LangChain and the RAG copilot
-arrive with Feature 2.
+Python, FastAPI, Pydantic, pytest. The Feature 2 copilot is rule-based and
+extractive in demo mode (token-overlap retrieval over canned documents, no
+LLM call); a LangGraph/LangChain-backed copilot plugs into the same
+`build_summary` / `answer_question` surface later.
