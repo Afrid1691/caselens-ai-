@@ -4,7 +4,7 @@
 |---|---|---|
 | F1 | Scaffold + cases API + append-only audit log | ✅ Done — 2026-11-26 |
 | F2 | Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations | ✅ Done — 2026-12-02 |
-| F3 | Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged | Planned |
+| F3 | Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged | ✅ Done — 2026-12-09 |
 | F4 | Document ingestion — upload/parse case documents, chunk + index for the copilot | Planned |
 | F5 | Case workflow — assignments, SLA/escalation flags, search | Planned |
 | F6 | React investigator UI — case queue, case detail, copilot panel, audit trail viewer | Planned |
@@ -44,3 +44,30 @@
   `COPILOT_QUESTION_ASKED`); the append-only guarantee is unchanged
 - 20 new pytest tests (42 total) covering summaries, flags, retrieval,
   citations, fallbacks, and copilot audit entries — all passing
+
+## F3 — what shipped (2026-12-09)
+
+- Disposition narrative drafting, demo mode (deterministic + extractive, no
+  LLM call): a five-section narrative (executive summary, evidence reviewed,
+  findings, recommendation, next steps) built from the Feature 2 copilot
+  summary, with an inline citation ref (`[TXN-9001]`, `[DOC-1001-A#1]`)
+  behind every claim and a deterministic recommended disposition —
+  FILE_SAR for filing-level patterns (structuring clusters, same-day
+  pass-through, credential stuffing), ESCALATE_SENIOR_REVIEW for the
+  unconfirmed sanctions match, REQUEST_INFORMATION where supporting
+  documents are still outstanding, MONITOR / CLOSE_NO_ACTION for quiet cases
+- Investigator approve/edit flow: a case gets one disposition, starting as
+  a DRAFT; edits replace only the sections supplied, bump the version, and
+  archive the superseded text in the draft's own history (append-only, like
+  the audit log); approval records the approver and timestamp and is final
+  — an approved disposition cannot be edited or re-approved, and a second
+  draft is rejected
+- Disposition endpoints: `POST /cases/{id}/disposition/draft`,
+  `GET /cases/{id}/disposition`, `PATCH /cases/{id}/disposition`,
+  `POST /cases/{id}/disposition/approve`
+- Every step is audit-logged (`DISPOSITION_DRAFT_GENERATED`,
+  `DISPOSITION_DRAFT_EDITED`, `DISPOSITION_APPROVED`); the append-only
+  guarantee is unchanged
+- 15 new pytest tests (57 total) covering recommendations per case type,
+  partial edits, version history, approval finality, and the audit trail
+  order — all passing

@@ -98,6 +98,9 @@ class AuditAction(str, Enum):
     CASE_NOTE_ADDED = "CASE_NOTE_ADDED"
     COPILOT_SUMMARY_GENERATED = "COPILOT_SUMMARY_GENERATED"
     COPILOT_QUESTION_ASKED = "COPILOT_QUESTION_ASKED"
+    DISPOSITION_DRAFT_GENERATED = "DISPOSITION_DRAFT_GENERATED"
+    DISPOSITION_DRAFT_EDITED = "DISPOSITION_DRAFT_EDITED"
+    DISPOSITION_APPROVED = "DISPOSITION_APPROVED"
 
 
 class AuditEntry(BaseModel):
@@ -160,3 +163,72 @@ class CaseDocumentOut(BaseModel):
     source: str
     date: str
     body: str
+
+
+# ---------------------------------------------------------------------------
+# Feature 3 — Disposition narrative models
+# ---------------------------------------------------------------------------
+class DispositionRecommendation(str, Enum):
+    FILE_SAR = "FILE_SAR"
+    ESCALATE_SENIOR_REVIEW = "ESCALATE_SENIOR_REVIEW"
+    REQUEST_INFORMATION = "REQUEST_INFORMATION"
+    MONITOR = "MONITOR"
+    CLOSE_NO_ACTION = "CLOSE_NO_ACTION"
+
+
+class DispositionStatus(str, Enum):
+    DRAFT = "DRAFT"
+    APPROVED = "APPROVED"
+
+
+class DispositionNarrative(BaseModel):
+    """The five sections of a disposition narrative. Each section carries
+    inline citation refs (``[TXN-9001]``, ``[DOC-1001-A#1]``) pointing at
+    entries in the disposition's ``citations`` list."""
+
+    executive_summary: str
+    evidence_reviewed: str
+    findings: str
+    recommendation: str
+    next_steps: str
+
+
+class DispositionVersion(BaseModel):
+    """One superseded draft version, kept so the draft's own history is
+    append-only: edits archive the previous text instead of overwriting it."""
+
+    version: int
+    narrative: DispositionNarrative
+    edited_by: str
+    edited_at: datetime
+    edit_note: str = ""
+
+
+class Disposition(BaseModel):
+    case_id: str
+    version: int = 1
+    status: DispositionStatus = DispositionStatus.DRAFT
+    recommended_disposition: DispositionRecommendation
+    narrative: DispositionNarrative
+    citations: list[Citation] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    approved_by: Optional[str] = None
+    approved_at: Optional[datetime] = None
+    history: list[DispositionVersion] = Field(default_factory=list)
+
+
+class DispositionEditRequest(BaseModel):
+    """Partial edit of a draft: only the sections supplied are replaced.
+    At least one section must be supplied."""
+
+    executive_summary: Optional[str] = None
+    evidence_reviewed: Optional[str] = None
+    findings: Optional[str] = None
+    recommendation: Optional[str] = None
+    next_steps: Optional[str] = None
+    edit_note: str = ""
+
+
+class DispositionApproveRequest(BaseModel):
+    note: str = ""

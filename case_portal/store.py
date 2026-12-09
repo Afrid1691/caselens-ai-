@@ -14,8 +14,11 @@ from typing import Optional
 
 from .documents import CaseDocument, documents_for_case
 from .models import (AuditAction, AuditEntry, Case, CaseCreate, CaseStatus,
-                     CopilotAnswer, CaseSummary, EvidenceNote, NoteCreate,
-                     RiskLevel, utcnow)
+                     CopilotAnswer, CaseSummary, Disposition,
+                     DispositionApproveRequest, DispositionEditRequest,
+                     DispositionNarrative, DispositionRecommendation,
+                     DispositionStatus, DispositionVersion, EvidenceNote,
+                     NoteCreate, RiskLevel, utcnow)
 from .seed import seed_cases
 
 ALLOWED_TRANSITIONS: dict[CaseStatus, set[CaseStatus]] = {
@@ -31,6 +34,18 @@ class CaseNotFound(Exception):
 
 
 class InvalidTransition(Exception):
+    pass
+
+
+class DispositionNotFound(Exception):
+    pass
+
+
+class DispositionExists(Exception):
+    pass
+
+
+class DispositionAlreadyApproved(Exception):
     pass
 
 
@@ -73,6 +88,7 @@ class AuditLog:
 class CaseStore:
     def __init__(self, seed: bool = True) -> None:
         self._cases: dict[str, Case] = {}
+        self._dispositions: dict[str, Disposition] = {}
         self.audit = AuditLog()
         self._next_case_num = 1001
         self._next_note_num = 6001
@@ -230,3 +246,125 @@ class CaseStore:
             },
         )
         return answer
+
+    # -- disposition drafting (Feature 3; every step is audit-logged) -----
+    def get_disposition(self, case_id: str) -> Optional[Disposition]:
+        """The case's disposition, or None if no draft exists yet."""
+        disposition = self._dispositions.get(case_id)
+        return copy.deepcopy(disposition) if disposition else None
+
+    def draft_disposition(self, case_id: str, actor: str) -> Optional[Disposition]:
+        """Generate the first draft disposition for a case.
+
+        Returns None if the case does not exist; raises DispositionExists
+        if the case already has a disposition (draft or approved) — a case
+        gets one disposition, edited in place, never silently replaced.
+        """
+        from .disposition import build_disposition_draft
+
+        case = self._cases.get(case_id)
+        if case is None:
+            return None
+        if case_id in self._dispositions:
+            raise DispositionExists(case_id)
+        narrative, recommendation, citations = build_disposition_draft(case)
+        now = utcnow()
+        disposition = Disposition(
+            case_id=case_id,
+            version=1,
+            status=DispositionStatus.DRAFT,
+            recommended_disposition=recommendation,
+            narrative=narrative,
+            citations=citations,
+            created_at=now,
+            updated_at=now,
+        )
+        self._dispositions[case_id] = disposition
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.DISPOSITION_DRAFT_GENERATED,
+            case_id=case_id,
+            details={
+                "version": 1,
+                "recommended_disposition": recommendation.value,
+                "citation_count": len(citations),
+            },
+        )
+        return copy.deepcopy(disposition)
+
+    def edit_disposition(
+        self, case_id: str, payload: DispositionEditRequest, actor: str
+    ) -> Disposition:
+        """Edit a draft disposition, archiving the previous version.
+
+        Only DRAFT dispositions can be edited; an APPROVED disposition is
+        final. Each edit bumps the version and appends the superseded text
+        to ``history`` so no draft wording is ever lost.
+        """
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        disposition = self._dispositions.get(case_id)
+        if disposition is None:
+            raise DispositionNotFound(case_id)
+        if disposition.status == DispositionStatus.APPROVED:
+            raise DispositionAlreadyApproved(case_id)
+
+        now = utcnow()
+        disposition.history.append(DispositionVersion(
+            version=disposition.version,
+            narrative=disposition.narrative,
+            edited_by=actor,
+            edited_at=now,
+            edit_note=payload.edit_note,
+        ))
+        current = disposition.narrative.model_dump()
+        for field in ("executive_summary", "evidence_reviewed", "findings",
+                      "recommendation", "next_steps"):
+            value = getattr(payload, field)
+            if value is not None:
+                current[field] = value
+        disposition.narrative = DispositionNarrative(**current)
+        disposition.version += 1
+        disposition.updated_at = now
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.DISPOSITION_DRAFT_EDITED,
+            case_id=case_id,
+            details={
+                "version": disposition.version,
+                "edit_note": payload.edit_note,
+            },
+        )
+        return copy.deepcopy(disposition)
+
+    def approve_disposition(
+        self, case_id: str, payload: DispositionApproveRequest, actor: str
+    ) -> Disposition:
+        """Approve a draft disposition. Approval is final: the disposition
+        moves to APPROVED and can no longer be edited."""
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        disposition = self._dispositions.get(case_id)
+        if disposition is None:
+            raise DispositionNotFound(case_id)
+        if disposition.status == DispositionStatus.APPROVED:
+            raise DispositionAlreadyApproved(case_id)
+
+        now = utcnow()
+        disposition.status = DispositionStatus.APPROVED
+        disposition.approved_by = actor
+        disposition.approved_at = now
+        disposition.updated_at = now
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.DISPOSITION_APPROVED,
+            case_id=case_id,
+            details={
+                "version": disposition.version,
+                "recommended_disposition": disposition.recommended_disposition.value,
+                "note": payload.note,
+            },
+        )
+        return copy.deepcopy(disposition)

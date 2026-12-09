@@ -16,9 +16,12 @@ from typing import Optional
 from fastapi import FastAPI, Header, HTTPException
 
 from .models import (AuditEntry, Case, CaseCreate, CaseDocumentOut, CaseStatus,
-                     CaseSummary, CopilotAnswer, CopilotAskRequest, NoteCreate,
-                     RiskLevel, StatusUpdate)
-from .store import CaseNotFound, CaseStore, InvalidTransition
+                     CaseSummary, CopilotAnswer, CopilotAskRequest,
+                     Disposition, DispositionApproveRequest,
+                     DispositionEditRequest, NoteCreate, RiskLevel,
+                     StatusUpdate)
+from .store import (CaseNotFound, CaseStore, DispositionAlreadyApproved,
+                    DispositionExists, DispositionNotFound, InvalidTransition)
 
 DEFAULT_ACTOR = "investigator.demo"
 
@@ -124,6 +127,81 @@ def create_app(seed: bool = True) -> FastAPI:
         if answer is None:
             raise HTTPException(status_code=404, detail="Case not found")
         return answer
+
+    # -- Disposition drafting (Feature 3) ---------------------------------
+    @app.post("/cases/{case_id}/disposition/draft", response_model=Disposition,
+              status_code=201)
+    def draft_disposition(
+        case_id: str, x_actor: str = Header(default=DEFAULT_ACTOR)
+    ) -> Disposition:
+        try:
+            disposition = store.draft_disposition(case_id, actor=x_actor)
+        except DispositionExists:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Case {case_id} already has a disposition; edit it instead",
+            )
+        if disposition is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        return disposition
+
+    @app.get("/cases/{case_id}/disposition", response_model=Disposition)
+    def get_disposition(case_id: str) -> Disposition:
+        if store.get_case(case_id) is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        disposition = store.get_disposition(case_id)
+        if disposition is None:
+            raise HTTPException(
+                status_code=404, detail="No disposition drafted for this case yet"
+            )
+        return disposition
+
+    @app.patch("/cases/{case_id}/disposition", response_model=Disposition)
+    def edit_disposition(
+        case_id: str,
+        payload: DispositionEditRequest,
+        x_actor: str = Header(default=DEFAULT_ACTOR),
+    ) -> Disposition:
+        sections = (
+            payload.executive_summary, payload.evidence_reviewed, payload.findings,
+            payload.recommendation, payload.next_steps,
+        )
+        if all(section is None for section in sections):
+            raise HTTPException(
+                status_code=422, detail="At least one narrative section must be supplied"
+            )
+        try:
+            return store.edit_disposition(case_id, payload, actor=x_actor)
+        except CaseNotFound:
+            raise HTTPException(status_code=404, detail="Case not found")
+        except DispositionNotFound:
+            raise HTTPException(
+                status_code=404, detail="No disposition drafted for this case yet"
+            )
+        except DispositionAlreadyApproved:
+            raise HTTPException(
+                status_code=409,
+                detail="Disposition is approved and can no longer be edited",
+            )
+
+    @app.post("/cases/{case_id}/disposition/approve", response_model=Disposition)
+    def approve_disposition(
+        case_id: str,
+        payload: DispositionApproveRequest,
+        x_actor: str = Header(default=DEFAULT_ACTOR),
+    ) -> Disposition:
+        try:
+            return store.approve_disposition(case_id, payload, actor=x_actor)
+        except CaseNotFound:
+            raise HTTPException(status_code=404, detail="Case not found")
+        except DispositionNotFound:
+            raise HTTPException(
+                status_code=404, detail="No disposition drafted for this case yet"
+            )
+        except DispositionAlreadyApproved:
+            raise HTTPException(
+                status_code=409, detail="Disposition is already approved"
+            )
 
     return app
 

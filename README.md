@@ -12,7 +12,21 @@ audit-logged alongside the human actions.
 
 ## Status
 
-Feature 2 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+Feature 3 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+
+**Feature 3 — Disposition narrative drafting + approve/edit flow** (demo mode:
+deterministic + extractive, no LLM call, no API key)
+- Five-section disposition narrative (executive summary, evidence reviewed,
+  findings, recommendation, next steps) drafted from the copilot summary,
+  with a citation behind every claim and a deterministic recommended
+  disposition (file a SAR, escalate to senior review, request information,
+  monitor, or close with no further action)
+- Investigator approve/edit flow: one disposition per case, starting as a
+  draft; edits are partial, bump the version, and archive the superseded
+  text; approval records the approver and is final
+- Every step is written to the audit trail
+  (`DISPOSITION_DRAFT_GENERATED`, `DISPOSITION_DRAFT_EDITED`,
+  `DISPOSITION_APPROVED`)
 
 **Feature 2 — Investigator Copilot v1** (demo mode: rule-based + extractive,
 no LLM call, no API key)
@@ -75,6 +89,10 @@ Run the tests:
 | GET | `/cases/{id}/documents` | Canned case documents (demo mode) |
 | GET | `/cases/{id}/copilot/summary` | Copilot summary + red-flag checklist, with citations |
 | POST | `/cases/{id}/copilot/ask` | Ask the copilot a question — `{"question": "..."}` — answered from the case documents with citations |
+| POST | `/cases/{id}/disposition/draft` | Draft the disposition narrative for a case (one per case) |
+| GET | `/cases/{id}/disposition` | Get the case's disposition draft, including version history |
+| PATCH | `/cases/{id}/disposition` | Edit the draft — only the sections supplied are replaced |
+| POST | `/cases/{id}/disposition/approve` | Approve the draft — final, the disposition can no longer be edited |
 
 The actor recorded in the audit trail comes from the `X-Actor` header
 (default `investigator.demo`).
@@ -93,6 +111,9 @@ curl -s http://127.0.0.1:8000/cases/CASE-1001/audit
 curl -s http://127.0.0.1:8000/cases/CASE-1001/copilot/summary
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/copilot/ask \
   -H 'Content-Type: application/json' -d '{"question": "Why were the cash deposits flagged?"}'
+curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/draft
+curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/approve \
+  -H 'Content-Type: application/json' -d '{}'
 ```
 
 ## Roadmap
@@ -101,7 +122,7 @@ One feature per week — full detail in [FEATURES.md](FEATURES.md):
 
 1. **F1** Scaffold + cases API + append-only audit log *(done)*
 2. **F2** Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations *(done)*
-3. **F3** Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged
+3. **F3** Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged *(done)*
 4. **F4** Document ingestion — upload/parse case documents, chunk + index for the copilot
 5. **F5** Case workflow — assignments, SLA/escalation flags, search
 6. **F6** React investigator UI — case queue, case detail, copilot panel, audit trail viewer
