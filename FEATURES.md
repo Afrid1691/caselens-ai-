@@ -5,7 +5,7 @@
 | F1 | Scaffold + cases API + append-only audit log | ✅ Done — 2026-11-26 |
 | F2 | Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations | ✅ Done — 2026-12-02 |
 | F3 | Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged | ✅ Done — 2026-12-09 |
-| F4 | Document ingestion — upload/parse case documents, chunk + index for the copilot | Planned |
+| F4 | Document ingestion — upload/parse case documents, chunk + index for the copilot | ✅ Done — 2026-12-16 |
 | F5 | Case workflow — assignments, SLA/escalation flags, search | Planned |
 | F6 | React investigator UI — case queue, case detail, copilot panel, audit trail viewer | Planned |
 | F7 | Copilot evaluation — LLM-as-a-judge scoring (demo fallback) + guardrail checks | Planned |
@@ -71,3 +71,34 @@
 - 15 new pytest tests (57 total) covering recommendations per case type,
   partial edits, version history, approval finality, and the audit trail
   order — all passing
+
+## F4 — what shipped (2026-12-16)
+
+- Document ingestion: `POST /cases/{id}/documents/upload` attaches a
+  document to a case; `.txt` / `.md` / `.csv` / `.json` uploads are parsed
+  to plain text with the standard library only (markdown markup stripped,
+  CSV cells labelled with their headers, JSON values flattened with their
+  key paths). Unsupported, empty, non-UTF-8, or oversized (>1 MB) uploads
+  are rejected with `422`; re-uploading identical bytes is a `409`
+  (SHA-256 duplicate check) so evidence is never attached twice
+- Chunking + indexing: paragraph chunks, long paragraphs windowed at word
+  boundaries with overlap so boundary passages stay retrievable; every
+  chunk carries a stable citation id (`DOC-UPL-0001#2`) and is indexed
+  alongside the canned seed documents — `GET /cases/{id}/documents` lists
+  seed + uploaded documents, `GET /cases/{id}/documents/{doc_id}/chunks`
+  shows the indexed chunks
+- The copilot summary, RAG answers, and disposition drafts retrieve and
+  cite uploaded evidence exactly like seed evidence
+- Every upload is audit-logged (`DOCUMENT_UPLOADED` with filename, chunk
+  count, content hash); the append-only guarantee is unchanged
+- 21 new pytest tests (78 total) covering parsing per format, rejection
+  paths, chunk overlap/no-loss, duplicate detection, copilot/disposition
+  citations over uploads, and the audit entry — all passing
+
+## 50% milestone — done 2026-12-16
+
+Feature 4 of 8 completed, so the one-time 50% milestone ran this week:
+CaseLens AI added as the first project on the master resume (Sales
+Performance Dashboard entry dropped to hold 2 pages; LinkedIn standard
+resume + Drive copy updated) and one LinkedIn launch post published.
+Do not repeat either step.

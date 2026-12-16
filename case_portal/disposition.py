@@ -23,7 +23,10 @@ produce the same shapes.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from .copilot import build_summary
+from .documents import CaseDocument
 from .models import (Case, Citation, DispositionNarrative,
                      DispositionRecommendation, RedFlag)
 
@@ -76,10 +79,14 @@ def _refs(citations: list[Citation]) -> str:
 
 
 def build_disposition_draft(
-    case: Case,
+    case: Case, documents: Optional[list[CaseDocument]] = None
 ) -> tuple[DispositionNarrative, DispositionRecommendation, list[Citation]]:
-    """Draft a disposition narrative for a case from its copilot summary."""
-    summary = build_summary(case)
+    """Draft a disposition narrative for a case from its copilot summary.
+
+    ``documents`` carries seed + uploaded evidence (Feature 4) so uploaded
+    passages are cited in the draft exactly like canned ones.
+    """
+    summary = build_summary(case, documents=documents)
     flags = summary.red_flags
     recommendation = recommend_disposition(flags)
     label = _RECOMMENDATION_LABELS[recommendation]

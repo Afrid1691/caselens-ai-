@@ -101,6 +101,7 @@ class AuditAction(str, Enum):
     DISPOSITION_DRAFT_GENERATED = "DISPOSITION_DRAFT_GENERATED"
     DISPOSITION_DRAFT_EDITED = "DISPOSITION_DRAFT_EDITED"
     DISPOSITION_APPROVED = "DISPOSITION_APPROVED"
+    DOCUMENT_UPLOADED = "DOCUMENT_UPLOADED"
 
 
 class AuditEntry(BaseModel):
@@ -163,6 +164,19 @@ class CaseDocumentOut(BaseModel):
     source: str
     date: str
     body: str
+    origin: str = "seed"  # "seed" | "upload" (Feature 4)
+    filename: str = ""
+    chunk_count: int = 0
+
+
+class DocumentChunkOut(BaseModel):
+    """One indexed chunk of a case document, with its citation id."""
+
+    document_id: str
+    chunk_id: str
+    title: str
+    source: str
+    text: str
 
 
 # ---------------------------------------------------------------------------

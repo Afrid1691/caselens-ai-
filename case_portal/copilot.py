@@ -18,7 +18,9 @@ shapes.
 
 from __future__ import annotations
 
-from .documents import DocumentIndex, documents_for_case
+from typing import Optional
+
+from .documents import CaseDocument, DocumentIndex, documents_for_case
 from .models import (AlertType, Case, CaseSummary, Citation, CopilotAnswer,
                      RedFlag)
 
@@ -178,8 +180,13 @@ def red_flag_checklist(case: Case) -> list[RedFlag]:
 # ---------------------------------------------------------------------------
 # Case summary
 # ---------------------------------------------------------------------------
-def build_summary(case: Case) -> CaseSummary:
-    index = DocumentIndex.for_case(case.id)
+def build_summary(
+    case: Case, documents: Optional[list[CaseDocument]] = None
+) -> CaseSummary:
+    # Feature 4: the store passes seed + uploaded documents; direct callers
+    # (tests, demo scripts) fall back to the canned documents for the case.
+    if documents is None:
+        documents = documents_for_case(case.id)
     citations: list[Citation] = []
 
     for txn in case.transactions:
@@ -193,7 +200,7 @@ def build_summary(case: Case) -> CaseSummary:
         citations.append(Citation(
             source="note", ref=note.id, excerpt=f"{note.author}: {note.text}"
         ))
-    for doc in documents_for_case(case.id):
+    for doc in documents:
         for chunk in doc.chunks():
             citations.append(Citation(
                 source="document", ref=chunk.chunk_id, excerpt=chunk.text
@@ -209,7 +216,7 @@ def build_summary(case: Case) -> CaseSummary:
         f"Transactions on file: {len(case.transactions)} "
         f"(in ${credits:,.2f}, out ${debits:,.2f})",
         f"Evidence notes: {len(case.evidence_notes)}",
-        f"Case documents: {len(documents_for_case(case.id))}",
+        f"Case documents: {len(documents)}",
     ]
     if dates:
         key_facts.append(f"Transaction window: {dates[0]} to {dates[-1]}")
@@ -249,8 +256,12 @@ def build_summary(case: Case) -> CaseSummary:
 # ---------------------------------------------------------------------------
 # RAG question answering over the canned documents
 # ---------------------------------------------------------------------------
-def answer_question(case: Case, question: str) -> CopilotAnswer:
-    index = DocumentIndex.for_case(case.id)
+def answer_question(
+    case: Case, question: str, documents: Optional[list[CaseDocument]] = None
+) -> CopilotAnswer:
+    if documents is None:
+        documents = documents_for_case(case.id)
+    index = DocumentIndex.from_documents(documents)
     retrieved = index.retrieve(question, top_k=3)
 
     if not retrieved:

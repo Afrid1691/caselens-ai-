@@ -1,10 +1,10 @@
-"""Canned case documents for the demo-mode RAG copilot (Feature 2).
+"""Case documents for the demo-mode RAG copilot (Features 2 + 4).
 
-Every document below is fictional and invented for this portfolio project.
-In demo mode the copilot retrieves from these canned documents only — no
-external sources, no API key, no network calls. Real document ingestion
-(upload / parse / chunk / index) arrives with Feature 4; this module is the
-retrieval surface the copilot already answers from.
+The canned documents below are fictional and invented for this portfolio
+project. Since Feature 4 an investigator can also upload documents to a
+case (see ``ingestion.py``); uploaded documents are parsed, chunked, and
+indexed through this same retrieval surface, so the copilot cites seed and
+uploaded evidence identically. Demo mode still makes no external calls.
 
 Documents are split into paragraph chunks. Each chunk carries a stable
 citation id (``DOC-xxxx-#n``) so every copilot claim can point at the exact
@@ -27,7 +27,8 @@ STOPWORDS = frozenset(
 
 @dataclass(frozen=True)
 class CaseDocument:
-    """One canned document attached to a case (demo mode)."""
+    """One document attached to a case — canned seed evidence, or an
+    investigator upload ingested in Feature 4 (``origin="upload"``)."""
 
     id: str
     case_id: str
@@ -35,18 +36,22 @@ class CaseDocument:
     source: str
     date: str  # ISO date
     body: str
+    origin: str = "seed"  # "seed" | "upload"
+    filename: str = ""
+    sha256: str = ""
 
     def chunks(self) -> list["DocumentChunk"]:
-        paragraphs = [p.strip() for p in self.body.split("\n\n") if p.strip()]
+        from .ingestion import chunk_text
+
         return [
             DocumentChunk(
                 document_id=self.id,
                 chunk_id=f"{self.id}#{n + 1}",
                 title=self.title,
                 source=self.source,
-                text=paragraph,
+                text=text,
             )
-            for n, paragraph in enumerate(paragraphs)
+            for n, text in enumerate(chunk_text(self.body))
         ]
 
 
@@ -73,8 +78,13 @@ class DocumentIndex:
 
     @classmethod
     def for_case(cls, case_id: str) -> "DocumentIndex":
+        return cls.from_documents(documents_for_case(case_id))
+
+    @classmethod
+    def from_documents(cls, documents: list[CaseDocument]) -> "DocumentIndex":
+        """Index seed + uploaded documents for one case (Feature 4)."""
         chunks: list[DocumentChunk] = []
-        for doc in documents_for_case(case_id):
+        for doc in documents:
             chunks.extend(doc.chunks())
         return cls(chunks=chunks)
 

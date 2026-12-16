@@ -12,7 +12,20 @@ audit-logged alongside the human actions.
 
 ## Status
 
-Feature 3 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+Feature 4 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+
+**Feature 4 — Document ingestion: upload, parse, chunk, index**
+- Investigators attach documents to a case (`POST /cases/{id}/documents/upload`);
+  `.txt`, `.md`, `.csv`, and `.json` uploads are parsed to plain text with the
+  standard library only — unsupported, empty, non-UTF-8, or oversized (>1 MB)
+  files are rejected with a clear error, and re-uploading the same bytes is a
+  `409` (SHA-256 duplicate check), so evidence is never attached twice
+- Documents are chunked by paragraph, with long paragraphs windowed at word
+  boundaries with overlap; each chunk carries a stable citation id
+  (`DOC-UPL-0001#2`) and is indexed alongside the canned seed documents
+- The copilot, case summary, and disposition draft retrieve and cite uploaded
+  evidence exactly like seed evidence; every upload is audit-logged
+  (`DOCUMENT_UPLOADED`, with filename, chunk count, and content hash)
 
 **Feature 3 — Disposition narrative drafting + approve/edit flow** (demo mode:
 deterministic + extractive, no LLM call, no API key)
@@ -86,7 +99,9 @@ Run the tests:
 | POST | `/cases/{id}/notes` | Add an evidence note |
 | GET | `/cases/{id}/audit` | The case's audit trail |
 | GET | `/audit` | The global audit trail |
-| GET | `/cases/{id}/documents` | Canned case documents (demo mode) |
+| GET | `/cases/{id}/documents` | Case documents — canned seed evidence + uploads |
+| POST | `/cases/{id}/documents/upload` | Upload a document (`.txt`/`.md`/`.csv`/`.json`) — parsed, chunked, indexed for the copilot, audit-logged |
+| GET | `/cases/{id}/documents/{doc_id}/chunks` | The indexed chunks of one document, with citation ids |
 | GET | `/cases/{id}/copilot/summary` | Copilot summary + red-flag checklist, with citations |
 | POST | `/cases/{id}/copilot/ask` | Ask the copilot a question — `{"question": "..."}` — answered from the case documents with citations |
 | POST | `/cases/{id}/disposition/draft` | Draft the disposition narrative for a case (one per case) |
@@ -111,6 +126,8 @@ curl -s http://127.0.0.1:8000/cases/CASE-1001/audit
 curl -s http://127.0.0.1:8000/cases/CASE-1001/copilot/summary
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/copilot/ask \
   -H 'Content-Type: application/json' -d '{"question": "Why were the cash deposits flagged?"}'
+curl -s -X POST http://127.0.0.1:8000/cases/CASE-1002/documents/upload \
+  -F file=@wire-memo.txt -F title="Wire explanation memo"
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/draft
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/approve \
   -H 'Content-Type: application/json' -d '{}'
@@ -123,7 +140,7 @@ One feature per week — full detail in [FEATURES.md](FEATURES.md):
 1. **F1** Scaffold + cases API + append-only audit log *(done)*
 2. **F2** Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations *(done)*
 3. **F3** Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged *(done)*
-4. **F4** Document ingestion — upload/parse case documents, chunk + index for the copilot
+4. **F4** Document ingestion — upload/parse case documents, chunk + index for the copilot *(done)*
 5. **F5** Case workflow — assignments, SLA/escalation flags, search
 6. **F6** React investigator UI — case queue, case detail, copilot panel, audit trail viewer
 7. **F7** Copilot evaluation — LLM-as-a-judge scoring (demo fallback) + guardrail checks

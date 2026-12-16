@@ -1,6 +1,7 @@
 fastapi>=0.110.0
 uvicorn[standard]>=0.29.0
 pydantic>=2.0
+python-multipart>=0.0.9  # document uploads (Feature 4)
 
 # Development / tests
 pytest>=8.0

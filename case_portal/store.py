@@ -12,7 +12,8 @@ import copy
 import threading
 from typing import Optional
 
-from .documents import CaseDocument, documents_for_case
+from .documents import CASE_DOCUMENTS, CaseDocument
+from .ingestion import IngestionError, content_hash, parse_document
 from .models import (AuditAction, AuditEntry, Case, CaseCreate, CaseStatus,
                      CopilotAnswer, CaseSummary, Disposition,
                      DispositionApproveRequest, DispositionEditRequest,
@@ -46,6 +47,10 @@ class DispositionExists(Exception):
 
 
 class DispositionAlreadyApproved(Exception):
+    pass
+
+
+class DuplicateDocument(Exception):
     pass
 
 
@@ -89,6 +94,9 @@ class CaseStore:
     def __init__(self, seed: bool = True) -> None:
         self._cases: dict[str, Case] = {}
         self._dispositions: dict[str, Disposition] = {}
+        # Feature 4: documents per case — canned seed evidence plus uploads.
+        self._documents: dict[str, list[CaseDocument]] = {}
+        self._next_upload_num = 1
         self.audit = AuditLog()
         self._next_case_num = 1001
         self._next_note_num = 6001
@@ -102,6 +110,8 @@ class CaseStore:
                     details={"source": "seed", "title": case.title},
                 )
             self._next_case_num = 1001 + len(self._cases)
+            for doc in CASE_DOCUMENTS:
+                self._documents.setdefault(doc.case_id, []).append(doc)
 
     # -- reads ---------------------------------------------------------
     def list_cases(
@@ -200,10 +210,58 @@ class CaseStore:
 
     # -- copilot (Feature 2; every use is audit-logged) -------------------
     def case_documents(self, case_id: str) -> Optional[list[CaseDocument]]:
-        """Canned demo-mode documents for a case, or None if it has none."""
+        """All documents for a case (seed + uploaded), or None if no case."""
         if case_id not in self._cases:
             return None
-        return documents_for_case(case_id)
+        return list(self._documents.get(case_id, []))
+
+    def upload_document(
+        self, case_id: str, filename: str, raw: bytes, actor: str,
+        title: str = "", source: str = "",
+    ) -> CaseDocument:
+        """Ingest an uploaded document: parse, chunk, index, audit-log.
+
+        Raises CaseNotFound, IngestionError (unparseable / unsupported /
+        oversized), or DuplicateDocument (same bytes already on the case —
+        the audit trail should never carry the same evidence twice).
+        """
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        body = parse_document(filename, raw)
+        digest = content_hash(raw)
+        existing = self._documents.setdefault(case_id, [])
+        if any(doc.sha256 == digest for doc in existing):
+            raise DuplicateDocument(
+                f"This exact file is already attached to case {case_id}"
+            )
+        document = CaseDocument(
+            id=f"DOC-UPL-{self._next_upload_num:04d}",
+            case_id=case_id,
+            title=title.strip() or filename,
+            source=source.strip() or f"Uploaded by {actor}",
+            date=utcnow().date().isoformat(),
+            body=body,
+            origin="upload",
+            filename=filename,
+            sha256=digest,
+        )
+        self._next_upload_num += 1
+        existing.append(document)
+        case.updated_at = utcnow()
+        self.audit.append(
+            actor=actor,
+            action=AuditAction.DOCUMENT_UPLOADED,
+            case_id=case_id,
+            details={
+                "document_id": document.id,
+                "filename": filename,
+                "title": document.title,
+                "chunk_count": len(document.chunks()),
+                "sha256": digest[:16],
+            },
+        )
+        return document
 
     def copilot_summary(self, case_id: str, actor: str) -> Optional[CaseSummary]:
         """Build the copilot summary and record the generation in the audit trail."""
@@ -212,7 +270,7 @@ class CaseStore:
         case = self._cases.get(case_id)
         if case is None:
             return None
-        summary = build_summary(case)
+        summary = build_summary(case, documents=self.case_documents(case_id) or [])
         self.audit.append(
             actor=actor,
             action=AuditAction.COPILOT_SUMMARY_GENERATED,
@@ -234,7 +292,9 @@ class CaseStore:
         case = self._cases.get(case_id)
         if case is None:
             return None
-        answer = answer_question(case, question)
+        answer = answer_question(
+            case, question, documents=self.case_documents(case_id) or []
+        )
         self.audit.append(
             actor=actor,
             action=AuditAction.COPILOT_QUESTION_ASKED,
@@ -267,7 +327,9 @@ class CaseStore:
             return None
         if case_id in self._dispositions:
             raise DispositionExists(case_id)
-        narrative, recommendation, citations = build_disposition_draft(case)
+        narrative, recommendation, citations = build_disposition_draft(
+            case, documents=self.case_documents(case_id) or []
+        )
         now = utcnow()
         disposition = Disposition(
             case_id=case_id,

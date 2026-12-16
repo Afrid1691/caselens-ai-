@@ -13,15 +13,17 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
+from .ingestion import IngestionError
 from .models import (AuditEntry, Case, CaseCreate, CaseDocumentOut, CaseStatus,
                      CaseSummary, CopilotAnswer, CopilotAskRequest,
                      Disposition, DispositionApproveRequest,
-                     DispositionEditRequest, NoteCreate, RiskLevel,
-                     StatusUpdate)
+                     DispositionEditRequest, DocumentChunkOut, NoteCreate,
+                     RiskLevel, StatusUpdate)
 from .store import (CaseNotFound, CaseStore, DispositionAlreadyApproved,
-                    DispositionExists, DispositionNotFound, InvalidTransition)
+                    DispositionExists, DispositionNotFound, DuplicateDocument,
+                    InvalidTransition)
 
 DEFAULT_ACTOR = "investigator.demo"
 
@@ -93,18 +95,60 @@ def create_app(seed: bool = True) -> FastAPI:
         return store.audit.all()
 
     # -- Investigator Copilot (Feature 2) --------------------------------
+    def _document_out(d) -> CaseDocumentOut:
+        return CaseDocumentOut(
+            id=d.id, case_id=d.case_id, title=d.title, source=d.source,
+            date=d.date, body=d.body, origin=d.origin, filename=d.filename,
+            chunk_count=len(d.chunks()),
+        )
+
     @app.get("/cases/{case_id}/documents", response_model=list[CaseDocumentOut])
     def case_documents(case_id: str) -> list[CaseDocumentOut]:
         docs = store.case_documents(case_id)
         if docs is None:
             raise HTTPException(status_code=404, detail="Case not found")
-        return [
-            CaseDocumentOut(
-                id=d.id, case_id=d.case_id, title=d.title, source=d.source,
-                date=d.date, body=d.body,
+        return [_document_out(d) for d in docs]
+
+    # -- Document ingestion (Feature 4) -----------------------------------
+    @app.post("/cases/{case_id}/documents/upload",
+              response_model=CaseDocumentOut, status_code=201)
+    async def upload_document(
+        case_id: str,
+        file: UploadFile = File(...),
+        title: str = Form(default=""),
+        source: str = Form(default=""),
+        x_actor: str = Header(default=DEFAULT_ACTOR),
+    ) -> CaseDocumentOut:
+        raw = await file.read()
+        try:
+            document = store.upload_document(
+                case_id, file.filename or "upload.txt", raw, actor=x_actor,
+                title=title, source=source,
             )
-            for d in docs
-        ]
+        except CaseNotFound:
+            raise HTTPException(status_code=404, detail="Case not found")
+        except DuplicateDocument as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        except IngestionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+        return _document_out(document)
+
+    @app.get("/cases/{case_id}/documents/{document_id}/chunks",
+             response_model=list[DocumentChunkOut])
+    def document_chunks(case_id: str, document_id: str) -> list[DocumentChunkOut]:
+        docs = store.case_documents(case_id)
+        if docs is None:
+            raise HTTPException(status_code=404, detail="Case not found")
+        for doc in docs:
+            if doc.id == document_id:
+                return [
+                    DocumentChunkOut(
+                        document_id=c.document_id, chunk_id=c.chunk_id,
+                        title=c.title, source=c.source, text=c.text,
+                    )
+                    for c in doc.chunks()
+                ]
+        raise HTTPException(status_code=404, detail="Document not found on this case")
 
     @app.get("/cases/{case_id}/copilot/summary", response_model=CaseSummary)
     def copilot_summary(
