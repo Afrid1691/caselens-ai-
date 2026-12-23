@@ -12,7 +12,23 @@ audit-logged alongside the human actions.
 
 ## Status
 
-Feature 4 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+Feature 5 of 8 is built — see [FEATURES.md](FEATURES.md) for the weekly roadmap.
+
+**Feature 5 — Case workflow: assignments, SLA/escalation flags, search**
+- Assign, reassign, or unassign a case (`PATCH /cases/{id}/assignment`, with
+  an optional reason) — every change audit-logged (`CASE_ASSIGNED` /
+  `CASE_UNASSIGNED`); closed cases cannot be assigned and re-assigning the
+  current assignee is a `409`, not audit noise
+- SLA clock from creation, window by risk (CRITICAL 24h, HIGH 72h, MEDIUM
+  7 days, LOW 14 days): `ON_TRACK` → `DUE_SOON` (last quarter of the window)
+  → `BREACHED`; closed cases report whether they met their SLA
+- Escalation flags on every open case (`SLA_BREACHED`, `UNASSIGNED`,
+  `CRITICAL_RISK`, `ESCALATED`, `STALE_NO_UPDATE`, `NO_EVIDENCE_NOTES`),
+  a most-urgent-first work queue (`GET /workflow/queue`), and per-investigator
+  workload with the unassigned bucket first (`GET /workflow/workload`)
+- Ranked search across cases and their evidence (`GET /cases/search?q=`):
+  weighted field matches over id/account, title, subject, description,
+  transactions, evidence notes, and documents, with matched fields + snippet
 
 **Feature 4 — Document ingestion: upload, parse, chunk, index**
 - Investigators attach documents to a case (`POST /cases/{id}/documents/upload`);
@@ -97,6 +113,10 @@ Run the tests:
 | POST | `/cases` | Create a case (starts `OPEN`) |
 | PATCH | `/cases/{id}/status` | Change status — validated transitions, `CLOSED` is terminal |
 | POST | `/cases/{id}/notes` | Add an evidence note |
+| PATCH | `/cases/{id}/assignment` | Assign / reassign / unassign (`null`) — audit-logged |
+| GET | `/cases/search?q=` | Ranked search across cases + evidence; status/risk/alert/assignee filters |
+| GET | `/workflow/queue` | Work queue, most urgent first — SLA state + escalation flags per case |
+| GET | `/workflow/workload` | Open-case load per investigator, unassigned bucket first |
 | GET | `/cases/{id}/audit` | The case's audit trail |
 | GET | `/audit` | The global audit trail |
 | GET | `/cases/{id}/documents` | Case documents — canned seed evidence + uploads |
@@ -131,6 +151,10 @@ curl -s -X POST http://127.0.0.1:8000/cases/CASE-1002/documents/upload \
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/draft
 curl -s -X POST http://127.0.0.1:8000/cases/CASE-1001/disposition/approve \
   -H 'Content-Type: application/json' -d '{}'
+curl -s http://127.0.0.1:8000/workflow/queue
+curl -s -X PATCH http://127.0.0.1:8000/cases/CASE-1005/assignment \
+  -H 'Content-Type: application/json' -d '{"assigned_to": "analyst.two", "reason": "rapid-movement queue"}'
+curl -s 'http://127.0.0.1:8000/cases/search?q=sanctions'
 ```
 
 ## Roadmap
@@ -141,7 +165,7 @@ One feature per week — full detail in [FEATURES.md](FEATURES.md):
 2. **F2** Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations *(done)*
 3. **F3** Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged *(done)*
 4. **F4** Document ingestion — upload/parse case documents, chunk + index for the copilot *(done)*
-5. **F5** Case workflow — assignments, SLA/escalation flags, search
+5. **F5** Case workflow — assignments, SLA/escalation flags, search *(done)*
 6. **F6** React investigator UI — case queue, case detail, copilot panel, audit trail viewer
 7. **F7** Copilot evaluation — LLM-as-a-judge scoring (demo fallback) + guardrail checks
 8. **F8** Polish — worked example case in `examples/`, final test pass, README completion

@@ -16,14 +16,15 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 
 from .ingestion import IngestionError
-from .models import (AuditEntry, Case, CaseCreate, CaseDocumentOut, CaseStatus,
-                     CaseSummary, CopilotAnswer, CopilotAskRequest,
-                     Disposition, DispositionApproveRequest,
+from .models import (AlertType, AssignmentUpdate, AuditEntry, Case, CaseCreate,
+                     CaseDocumentOut, CaseStatus, CaseSummary, CopilotAnswer,
+                     CopilotAskRequest, Disposition, DispositionApproveRequest,
                      DispositionEditRequest, DocumentChunkOut, NoteCreate,
-                     RiskLevel, StatusUpdate)
-from .store import (CaseNotFound, CaseStore, DispositionAlreadyApproved,
-                    DispositionExists, DispositionNotFound, DuplicateDocument,
-                    InvalidTransition)
+                     RiskLevel, SearchHit, SlaState, StatusUpdate,
+                     WorkloadEntry, WorkflowQueueItem)
+from .store import (AssignmentUnchanged, CaseClosed, CaseNotFound, CaseStore,
+                    DispositionAlreadyApproved, DispositionExists,
+                    DispositionNotFound, DuplicateDocument, InvalidTransition)
 
 DEFAULT_ACTOR = "investigator.demo"
 
@@ -49,6 +50,41 @@ def create_app(seed: bool = True) -> FastAPI:
     ) -> list[Case]:
         return store.list_cases(status=status, risk_level=risk_level)
 
+    # -- Case workflow (Feature 5) -----------------------------------------
+    # NOTE: /cases/search and /workflow/* are registered before
+    # /cases/{case_id} so "search" is never read as a case id.
+    @app.get("/cases/search", response_model=list[SearchHit])
+    def search_cases(
+        q: str,
+        status: Optional[CaseStatus] = None,
+        risk_level: Optional[RiskLevel] = None,
+        alert_type: Optional[AlertType] = None,
+        assigned_to: Optional[str] = None,
+        unassigned_only: bool = False,
+    ) -> list[SearchHit]:
+        if not q.strip():
+            raise HTTPException(status_code=422, detail="Search query must not be empty")
+        return store.search_cases(
+            q, status=status, risk_level=risk_level, alert_type=alert_type,
+            assigned_to=assigned_to, unassigned_only=unassigned_only,
+        )
+
+    @app.get("/workflow/queue", response_model=list[WorkflowQueueItem])
+    def workflow_queue(
+        assigned_to: Optional[str] = None,
+        unassigned_only: bool = False,
+        sla_state: Optional[SlaState] = None,
+        include_closed: bool = False,
+    ) -> list[WorkflowQueueItem]:
+        return store.workflow_queue(
+            assigned_to=assigned_to, unassigned_only=unassigned_only,
+            sla_state=sla_state, include_closed=include_closed,
+        )
+
+    @app.get("/workflow/workload", response_model=list[WorkloadEntry])
+    def workflow_workload() -> list[WorkloadEntry]:
+        return store.workload()
+
     @app.get("/cases/{case_id}", response_model=Case)
     def get_case(case_id: str, x_actor: str = Header(default=DEFAULT_ACTOR)) -> Case:
         case = store.view_case(case_id, actor=x_actor)
@@ -72,6 +108,34 @@ def create_app(seed: bool = True) -> FastAPI:
             raise HTTPException(status_code=404, detail="Case not found")
         except InvalidTransition as exc:
             raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.patch("/cases/{case_id}/assignment", response_model=Case)
+    def update_assignment(
+        case_id: str,
+        payload: AssignmentUpdate,
+        x_actor: str = Header(default=DEFAULT_ACTOR),
+    ) -> Case:
+        if "assigned_to" not in payload.model_fields_set:
+            raise HTTPException(
+                status_code=422,
+                detail="assigned_to must be supplied (null unassigns the case)",
+            )
+        try:
+            return store.assign_case(
+                case_id, payload.assigned_to, reason=payload.reason, actor=x_actor
+            )
+        except CaseNotFound:
+            raise HTTPException(status_code=404, detail="Case not found")
+        except CaseClosed:
+            raise HTTPException(
+                status_code=409, detail="Closed cases cannot be assigned"
+            )
+        except AssignmentUnchanged:
+            raise HTTPException(
+                status_code=409, detail="Case already has that assignment"
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
 
     @app.post("/cases/{case_id}/notes", response_model=Case, status_code=201)
     def add_note(

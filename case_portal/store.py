@@ -14,12 +14,13 @@ from typing import Optional
 
 from .documents import CASE_DOCUMENTS, CaseDocument
 from .ingestion import IngestionError, content_hash, parse_document
-from .models import (AuditAction, AuditEntry, Case, CaseCreate, CaseStatus,
-                     CopilotAnswer, CaseSummary, Disposition,
+from .models import (AuditAction, AuditEntry, Case, CaseCreate,
+                     CaseStatus, CopilotAnswer, CaseSummary, Disposition,
                      DispositionApproveRequest, DispositionEditRequest,
                      DispositionNarrative, DispositionRecommendation,
                      DispositionStatus, DispositionVersion, EvidenceNote,
-                     NoteCreate, RiskLevel, utcnow)
+                     NoteCreate, RiskLevel, SearchHit, SlaState,
+                     WorkloadEntry, WorkflowQueueItem, utcnow)
 from .seed import seed_cases
 
 ALLOWED_TRANSITIONS: dict[CaseStatus, set[CaseStatus]] = {
@@ -51,6 +52,14 @@ class DispositionAlreadyApproved(Exception):
 
 
 class DuplicateDocument(Exception):
+    pass
+
+
+class CaseClosed(Exception):
+    pass
+
+
+class AssignmentUnchanged(Exception):
     pass
 
 
@@ -430,3 +439,133 @@ class CaseStore:
             },
         )
         return copy.deepcopy(disposition)
+
+    # -- case workflow (Feature 5; assignments are audit-logged) ----------
+    def assign_case(
+        self, case_id: str, assigned_to, reason: str, actor: str
+    ) -> Case:
+        """Assign / reassign / unassign a case and audit-log the change.
+
+        ``assigned_to=None`` unassigns. Closed cases cannot be (re)assigned,
+        a blank assignee is rejected, and assigning the current assignee
+        again is a conflict rather than audit noise.
+        """
+        case = self._cases.get(case_id)
+        if case is None:
+            raise CaseNotFound(case_id)
+        if case.status == CaseStatus.CLOSED:
+            raise CaseClosed(case_id)
+        new_assignee = assigned_to.strip() if isinstance(assigned_to, str) else None
+        if assigned_to is not None and not new_assignee:
+            raise ValueError("assigned_to must not be blank; use null to unassign")
+        if new_assignee == case.assigned_to:
+            raise AssignmentUnchanged(case_id)
+        old_assignee = case.assigned_to
+        case.assigned_to = new_assignee
+        case.updated_at = utcnow()
+        self.audit.append(
+            actor=actor,
+            action=(AuditAction.CASE_ASSIGNED if new_assignee
+                    else AuditAction.CASE_UNASSIGNED),
+            case_id=case_id,
+            details={"from": old_assignee, "to": new_assignee,
+                     "reason": reason},
+        )
+        return copy.deepcopy(case)
+
+    def workflow_queue(
+        self,
+        now=None,
+        assigned_to=None,
+        unassigned_only: bool = False,
+        sla_state=None,
+        include_closed: bool = False,
+    ) -> list[WorkflowQueueItem]:
+        """The investigator work queue, most urgent first (see workflow.py).
+
+        Closed cases are excluded unless ``include_closed`` — the queue is
+        work still to do.
+        """
+        from .workflow import queue_item, sort_queue
+
+        items = []
+        for case in self._cases.values():
+            if case.status == CaseStatus.CLOSED and not include_closed:
+                continue
+            if unassigned_only and case.assigned_to is not None:
+                continue
+            if assigned_to is not None and case.assigned_to != assigned_to:
+                continue
+            item = queue_item(copy.deepcopy(case), now=now)
+            if sla_state is not None and item.sla.state != sla_state:
+                continue
+            items.append(item)
+        return sort_queue(items)
+
+    def workload(self, now=None) -> list[WorkloadEntry]:
+        """Open-case load per investigator, unassigned bucket included.
+
+        Ordered with the unassigned bucket first (work nobody owns is the
+        most urgent), then most breached, then heaviest load.
+        """
+        from .workflow import sla_info
+
+        buckets: dict = {}
+        for case in self._cases.values():
+            if case.status == CaseStatus.CLOSED:
+                continue
+            entry = buckets.setdefault(case.assigned_to, {
+                "assigned_to": case.assigned_to, "total_open": 0, "open": 0,
+                "in_review": 0, "escalated": 0, "breached": 0,
+                "due_soon": 0, "critical": 0,
+            })
+            entry["total_open"] += 1
+            entry[{CaseStatus.OPEN: "open",
+                   CaseStatus.IN_REVIEW: "in_review",
+                   CaseStatus.ESCALATED: "escalated"}[case.status]] += 1
+            state = sla_info(case, now=now).state
+            if state == SlaState.BREACHED:
+                entry["breached"] += 1
+            elif state == SlaState.DUE_SOON:
+                entry["due_soon"] += 1
+            if case.risk_level == RiskLevel.CRITICAL:
+                entry["critical"] += 1
+        entries = [WorkloadEntry(**b) for b in buckets.values()]
+        return sorted(
+            entries,
+            key=lambda e: (e.assigned_to is not None, -e.breached,
+                           -e.total_open, e.assigned_to or ""),
+        )
+
+    def search_cases(
+        self,
+        query: str,
+        status=None,
+        risk_level=None,
+        alert_type=None,
+        assigned_to=None,
+        unassigned_only: bool = False,
+    ) -> list[SearchHit]:
+        """Ranked search across cases and their evidence (see workflow.py)."""
+        from .workflow import search_case, sort_hits
+
+        hits = []
+        for case in self._cases.values():
+            if status is not None and case.status != status:
+                continue
+            if risk_level is not None and case.risk_level != risk_level:
+                continue
+            if alert_type is not None and case.alert_type != alert_type:
+                continue
+            if unassigned_only and case.assigned_to is not None:
+                continue
+            if assigned_to is not None and case.assigned_to != assigned_to:
+                continue
+            hit = search_case(
+                copy.deepcopy(case),
+                self._documents.get(case.id, []),
+                query,
+            )
+            if hit is not None:
+                hits.append(hit)
+        return sort_hits(hits)

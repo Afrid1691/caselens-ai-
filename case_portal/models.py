@@ -102,6 +102,8 @@ class AuditAction(str, Enum):
     DISPOSITION_DRAFT_EDITED = "DISPOSITION_DRAFT_EDITED"
     DISPOSITION_APPROVED = "DISPOSITION_APPROVED"
     DOCUMENT_UPLOADED = "DOCUMENT_UPLOADED"
+    CASE_ASSIGNED = "CASE_ASSIGNED"
+    CASE_UNASSIGNED = "CASE_UNASSIGNED"
 
 
 class AuditEntry(BaseModel):
@@ -246,3 +248,64 @@ class DispositionEditRequest(BaseModel):
 
 class DispositionApproveRequest(BaseModel):
     note: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Feature 5 — Case workflow models (assignments, SLA, search)
+# ---------------------------------------------------------------------------
+class AssignmentUpdate(BaseModel):
+    """Assign, reassign, or unassign a case. ``assigned_to: null`` unassigns;
+    the field must be supplied explicitly so an empty body cannot silently
+    unassign a case."""
+
+    assigned_to: Optional[str] = None
+    reason: str = ""
+
+
+class SlaState(str, Enum):
+    ON_TRACK = "ON_TRACK"
+    DUE_SOON = "DUE_SOON"    # last quarter of the SLA window remains
+    BREACHED = "BREACHED"    # window passed, case still open
+    CLOSED = "CLOSED"        # no live clock; ``met`` says how it closed
+
+
+class SlaInfo(BaseModel):
+    state: SlaState
+    due_at: datetime
+    window_hours: int
+    age_hours: float
+    hours_remaining: Optional[float] = None  # negative once breached
+    met: Optional[bool] = None  # closed cases only: closed inside window?
+
+
+class WorkflowQueueItem(BaseModel):
+    """One row of the investigator work queue: the case, its SLA position,
+    and its escalation flags (SLA_BREACHED, UNASSIGNED, CRITICAL_RISK, …)."""
+
+    case: Case
+    sla: SlaInfo
+    flags: list[str] = Field(default_factory=list)
+
+
+class WorkloadEntry(BaseModel):
+    """Open-case load for one investigator (``assigned_to: null`` is the
+    unassigned bucket)."""
+
+    assigned_to: Optional[str]
+    total_open: int
+    open: int
+    in_review: int
+    escalated: int
+    breached: int
+    due_soon: int
+    critical: int
+
+
+class SearchHit(BaseModel):
+    """One case matching a search query, with where it matched and why it
+    ranked where it did."""
+
+    case: Case
+    score: int
+    matched_fields: list[str] = Field(default_factory=list)
+    snippet: str = ""

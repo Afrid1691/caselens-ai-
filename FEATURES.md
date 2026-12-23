@@ -6,7 +6,7 @@
 | F2 | Investigator Copilot v1 — case summary + red-flag checklist, RAG over case documents with citations | ✅ Done — 2026-12-02 |
 | F3 | Disposition narrative drafting with citations + investigator approve/edit flow, audit-logged | ✅ Done — 2026-12-09 |
 | F4 | Document ingestion — upload/parse case documents, chunk + index for the copilot | ✅ Done — 2026-12-16 |
-| F5 | Case workflow — assignments, SLA/escalation flags, search | Planned |
+| F5 | Case workflow — assignments, SLA/escalation flags, search | ✅ Done — 2026-12-23 |
 | F6 | React investigator UI — case queue, case detail, copilot panel, audit trail viewer | Planned |
 | F7 | Copilot evaluation — LLM-as-a-judge scoring (demo fallback) + guardrail checks | Planned |
 | F8 | Polish — worked example case in examples/, final test pass, README completion | Planned |
@@ -102,3 +102,32 @@ CaseLens AI added as the first project on the master resume (Sales
 Performance Dashboard entry dropped to hold 2 pages; LinkedIn standard
 resume + Drive copy updated) and one LinkedIn launch post published.
 Do not repeat either step.
+
+## F5 — what shipped (2026-12-23)
+
+- Assignments: `PATCH /cases/{id}/assignment` assigns, reassigns, or
+  unassigns (`assigned_to: null`) a case with an optional reason; the field
+  must be supplied explicitly so an empty body cannot silently unassign,
+  a blank assignee is `422`, re-assigning the current assignee is `409`,
+  and closed cases cannot be assigned. Every change is audit-logged
+  (`CASE_ASSIGNED` / `CASE_UNASSIGNED` with from/to/reason); the append-only
+  guarantee is unchanged
+- SLA policy by risk (clock starts at creation): CRITICAL 24h, HIGH 72h,
+  MEDIUM 7 days, LOW 14 days. States are `ON_TRACK`, `DUE_SOON` (last
+  quarter of the window), `BREACHED` (window passed, case still open), and
+  `CLOSED` with a `met` flag for whether the case closed inside its window
+- Escalation flags per open case, most urgent first: `SLA_BREACHED`,
+  `SLA_DUE_SOON`, `UNASSIGNED`, `CRITICAL_RISK`, `ESCALATED`,
+  `STALE_NO_UPDATE` (untouched >48h), `NO_EVIDENCE_NOTES`
+- Work queue: `GET /workflow/queue` returns open cases most-urgent-first
+  (breached → due-soon → on-track, then risk, then deadline) with SLA info
+  and flags; filter by assignee, unassigned-only, or SLA state.
+  `GET /workflow/workload` reports open load per investigator with the
+  unassigned bucket first
+- Search: `GET /cases/search?q=` ranks cases by weighted field matches
+  (id/account > title/subject > description > transactions, evidence
+  notes, and case documents — seed + uploaded), returning matched fields
+  and a snippet; combinable with status/risk/alert-type/assignee filters
+- 16 new pytest tests (94 total) covering SLA windows/states, flag sets,
+  queue ordering and filters, assignment audit entries and rejections,
+  workload buckets, and search ranking/coverage — all passing
